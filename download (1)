@@ -1,0 +1,739 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef } from 'react';
+import { Auth } from './Auth';
+import { Sidebar } from './Sidebar';
+import { ChatWindow } from './ChatWindow';
+import { ConnectionModal } from './ConnectionModal';
+import { User, Conversation, Message, ConnectionRequest, MessageType } from './types';
+import { Sparkles, MessageSquare } from 'lucide-react';
+
+export default function App({ onClose }: { onClose?: () => void }) {
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [conversations, setConversations] = useState<any[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [pendingRequests, setPendingRequests] = useState<ConnectionRequest[]>([]);
+  const [publicRooms, setPublicRooms] = useState<any[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [typingStates, setTypingStates] = useState<{ [convId: string]: boolean }>({});
+  const [mobileView, setMobileView] = useState<'sidebar' | 'chat'>('sidebar');
+
+  // Offline support queue
+  const [offlineQueue, setOfflineQueue] = useState<any[]>([]);
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+
+  // References
+  const sseRef = useRef<EventSource | null>(null);
+
+  // Load existing session on startup
+  useEffect(() => {
+    const cached = localStorage.getItem('aura_user');
+    if (cached) {
+      try {
+        const user = JSON.parse(cached);
+        setCurrentUser(user);
+        // Verify user against backend
+        fetch('/api/me', {
+          headers: { 'X-User-Id': user.id }
+        })
+          .then(res => {
+            if (!res.ok) {
+              localStorage.removeItem('aura_user');
+              setCurrentUser(null);
+            } else {
+              res.json().then(data => {
+                setCurrentUser(data.user);
+                localStorage.setItem('aura_user', JSON.stringify(data.user));
+              });
+            }
+          })
+          .catch(e => console.error('Failed to verify session, using cached user', e));
+      } catch (e) {
+        localStorage.removeItem('aura_user');
+      }
+    }
+
+    // Network status listeners
+    const handleOnline = () => {
+      setIsOnline(true);
+      // Reconnect and flush queue
+      flushOfflineQueue();
+    };
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    // Notification permissions
+    if ('Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission();
+    }
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      if (sseRef.current) sseRef.current.close();
+    };
+  }, []);
+
+  // Set up real-time stream when logged in
+  useEffect(() => {
+    if (!currentUser) return;
+
+    // Load initial data
+    loadInitialData();
+
+    // Setup SSE EventSource
+    const sse = new EventSource(`/api/realtime?userId=${currentUser.id}`);
+    sseRef.current = sse;
+
+    sse.onmessage = (event) => {
+      try {
+        const ev = JSON.parse(event.data);
+        handleRealtimeEvent(ev);
+      } catch (e) {
+        console.error('Failed to parse realtime event data', e);
+      }
+    };
+
+    sse.onerror = (e) => {
+      console.warn('Real-time connection dropped, reconnecting automatically...', e);
+    };
+
+    return () => {
+      sse.close();
+      sseRef.current = null;
+    };
+  }, [currentUser]);
+
+  // Sync active conversation messages
+  useEffect(() => {
+    if (!currentUser || !activeConversationId) return;
+
+    fetch(`/api/conversations/${activeConversationId}/messages`, {
+      headers: { 'X-User-Id': currentUser.id }
+    })
+      .then(res => res.json())
+      .then(data => {
+        setMessages(data.messages || []);
+      })
+      .catch(err => console.error('Failed to load messages', err));
+  }, [activeConversationId, currentUser]);
+
+  const loadInitialData = () => {
+    if (!currentUser) return;
+
+    // Fetch active chats
+    fetch('/api/conversations', {
+      headers: { 'X-User-Id': currentUser.id }
+    })
+      .then(res => res.json())
+      .then(data => {
+        setConversations(data.conversations || []);
+      })
+      .catch(err => console.error('Failed to load conversations', err));
+
+    // Fetch incoming requests
+    fetch('/api/connections/requests', {
+      headers: { 'X-User-Id': currentUser.id }
+    })
+      .then(res => res.json())
+      .then(data => {
+        setPendingRequests(data.pending || []);
+      })
+      .catch(err => console.error('Failed to load connection requests', err));
+
+    // Fetch public rooms
+    fetch('/api/rooms', {
+      headers: { 'X-User-Id': currentUser.id }
+    })
+      .then(res => res.json())
+      .then(data => {
+        setPublicRooms(data.rooms || []);
+      })
+      .catch(err => console.error('Failed to load public rooms', err));
+  };
+
+  // Handling realtime SSE events
+  const handleRealtimeEvent = (ev: any) => {
+    switch (ev.type) {
+      case 'message': {
+        const msg = ev.payload;
+        // Append message to active screen if matching
+        if (activeConversationId === msg.conversationId) {
+          setMessages(prev => {
+            if (prev.some(m => m.id === msg.id)) return prev;
+            return [...prev, msg];
+          });
+          // Mark seen
+          fetch(`/api/messages/${msg.id}/seen`, {
+            method: 'POST',
+            headers: { 'X-User-Id': currentUser!.id }
+          }).catch(e => console.error(e));
+        }
+
+        // Trigger native notification
+        triggerPushNotification(msg);
+
+        // Update Conversations latest list
+        loadInitialData();
+        break;
+      }
+      case 'message_status': {
+        const payload = ev.payload;
+        if (payload.ids) {
+          // Batch seen update
+          setMessages(prev => prev.map(m => {
+            if (payload.ids.includes(m.id)) {
+              return { ...m, status: payload.status };
+            }
+            return m;
+          }));
+        } else {
+          // Single message status update
+          setMessages(prev => prev.map(m => {
+            if (m.id === payload.id) {
+              return { ...m, status: payload.status };
+            }
+            return m;
+          }));
+        }
+        // Refresh conversations to update ticks in sidebar
+        loadInitialData();
+        break;
+      }
+      case 'typing': {
+        const { conversationId, typing } = ev.payload;
+        setTypingStates(prev => ({ ...prev, [conversationId]: typing }));
+        break;
+      }
+      case 'reaction': {
+        const { messageId, reactions } = ev.payload;
+        setMessages(prev => prev.map(m => {
+          if (m.id === messageId) {
+            return { ...m, reactions };
+          }
+          return m;
+        }));
+        break;
+      }
+      case 'online_status': {
+        const { userId, online, lastSeen } = ev.payload;
+        setConversations(prev => prev.map(c => {
+          if (c && c.otherUser && c.otherUser.id === userId) {
+            return {
+              ...c,
+              otherUser: { ...c.otherUser, online, lastSeen }
+            };
+          }
+          return c;
+        }));
+        break;
+      }
+      case 'connection_request': {
+        const request = ev.payload;
+        if (request.status === 'pending') {
+          setPendingRequests(prev => {
+            if (prev.some(r => r.id === request.id)) return prev;
+            return [request, ...prev];
+          });
+          // In-app notification trigger
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification('Aura Messenger', {
+              body: `New connection request from ${request.senderName || 'friend'}!`,
+              icon: request.senderAvatar
+            });
+          }
+        } else {
+          // Request was accepted or declined
+          setPendingRequests(prev => prev.filter(r => r.id !== request.id));
+          loadInitialData();
+        }
+        break;
+      }
+      case 'unsend': {
+        const { id } = ev.payload;
+        setMessages(prev => prev.map(m => {
+          if (m.id === id) {
+            return {
+              ...m,
+              deleted: true,
+              text: 'This message was unsent',
+              attachmentUrl: undefined,
+              attachmentName: undefined,
+              attachmentThumbnail: undefined,
+              reactions: []
+            };
+          }
+          return m;
+        }));
+        loadInitialData();
+        break;
+      }
+      case 'delete': {
+        const { id } = ev.payload;
+        setMessages(prev => prev.filter(m => m.id !== id));
+        loadInitialData();
+        break;
+      }
+      case 'pin': {
+        const { id, pinned } = ev.payload;
+        setMessages(prev => prev.map(m => {
+          if (m.id === id) {
+            return { ...m, pinned };
+          }
+          return m;
+        }));
+        break;
+      }
+    }
+  };
+
+  // Push notifications mapping
+  const triggerPushNotification = (msg: Message) => {
+    // Check tab visibility
+    if (document.visibilityState === 'hidden' || activeConversationId !== msg.conversationId) {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        const notification = new Notification('Meow', {
+          body: 'New message received',
+          tag: msg.conversationId
+        });
+        notification.onclick = () => {
+          window.focus();
+          setActiveConversationId(msg.conversationId);
+          setMobileView('chat');
+          notification.close();
+        };
+      }
+    }
+  };
+
+  // Auth logins handler
+  const handleLoginSuccess = (user: User) => {
+    setCurrentUser(user);
+    localStorage.setItem('aura_user', JSON.stringify(user));
+  };
+
+  const handleLogout = () => {
+    if (sseRef.current) sseRef.current.close();
+    setCurrentUser(null);
+    setActiveConversationId(null);
+    setConversations([]);
+    setPendingRequests([]);
+    setMessages([]);
+    localStorage.removeItem('aura_user');
+  };
+
+  // Actions
+  const handleSendMessage = async (
+    text: string,
+    type: MessageType,
+    replyTo?: string,
+    fileData?: { name: string; type: string; base64: string; size: number }
+  ) => {
+    if (!currentUser || !activeConversationId) return;
+
+    const tempId = `temp_msg_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+    
+    // Optimistic message creation
+    const optimisticMsg: Message = {
+      id: tempId,
+      conversationId: activeConversationId,
+      senderId: currentUser.id,
+      receiverId: '', // populated server-side
+      text: type === 'text' ? text : `📎 [${type}]`,
+      type,
+      replyTo,
+      status: 'sending',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      deleted: false,
+      edited: false,
+      pinned: false,
+      deletedForUsers: []
+    };
+
+    if (fileData) {
+      optimisticMsg.attachmentName = fileData.name;
+      optimisticMsg.attachmentSize = fileData.size;
+      optimisticMsg.attachmentUrl = URL.createObjectURL(new Blob([Buffer.from(fileData.base64, 'base64')], { type: fileData.type }));
+    }
+
+    setMessages(prev => [...prev, optimisticMsg]);
+
+    const payload: any = {
+      text,
+      type,
+      replyTo,
+      tempId
+    };
+
+    // If there is attachment file data
+    if (fileData) {
+      try {
+        const uploadRes = await fetch('/api/upload', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Id': currentUser.id
+          },
+          body: JSON.stringify({
+            name: fileData.name,
+            type: fileData.type,
+            base64Data: fileData.base64
+          })
+        });
+        const uploadResult = await uploadRes.json();
+        
+        if (!uploadRes.ok) throw new Error(uploadResult.error || 'Upload failed');
+        
+        payload.attachmentUrl = uploadResult.url;
+        payload.attachmentName = uploadResult.name;
+        payload.attachmentSize = uploadResult.size;
+      } catch (err) {
+        console.error('File upload failed, queueing offline', err);
+        optimisticMsg.status = 'sending'; // preserve pending status
+        queueOfflineTask({ conversationId: activeConversationId, text, type, replyTo, fileData, tempId });
+        return;
+      }
+    }
+
+    // Try posting message to backend
+    try {
+      const response = await fetch(`/api/conversations/${activeConversationId}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-User-Id': currentUser.id
+        },
+        body: JSON.stringify(payload)
+      });
+      const data = await response.json();
+
+      if (!response.ok) throw new Error(data.error || 'Send failed');
+
+      // Swap out optimistic message with formal server response message
+      setMessages(prev => prev.map(m => m.id === tempId ? data.message : m));
+      loadInitialData();
+    } catch (err) {
+      console.error('Failed to send, putting in offline queue', err);
+      queueOfflineTask({ conversationId: activeConversationId, text, type, replyTo, fileData, tempId });
+    }
+  };
+
+  const queueOfflineTask = (task: any) => {
+    setOfflineQueue(prev => [...prev, task]);
+    // Periodically retry
+    setTimeout(() => {
+      flushOfflineQueue();
+    }, 5000);
+  };
+
+  const flushOfflineQueue = async () => {
+    if (offlineQueue.length === 0 || !navigator.onLine || !currentUser) return;
+
+    const queue = [...offlineQueue];
+    setOfflineQueue([]); // clear first
+
+    for (const task of queue) {
+      try {
+        await handleSendMessage(task.text, task.type, task.replyTo, task.fileData);
+      } catch (e) {
+        console.error('Offline flush retry failed', e);
+        // re-add
+        setOfflineQueue(prev => [...prev, task]);
+      }
+    }
+  };
+
+  const handleMarkSeen = (messageId: string) => {
+    if (!currentUser) return;
+    fetch(`/api/messages/${messageId}/seen`, {
+      method: 'POST',
+      headers: { 'X-User-Id': currentUser.id }
+    }).catch(e => console.error(e));
+  };
+
+  const handleMarkSeenAll = () => {
+    if (!currentUser || !activeConversationId) return;
+    fetch(`/api/conversations/${activeConversationId}/seen-all`, {
+      method: 'POST',
+      headers: { 'X-User-Id': currentUser.id }
+    }).catch(e => console.error(e));
+  };
+
+  const handleReact = (messageId: string, emoji: string) => {
+    if (!currentUser) return;
+    fetch(`/api/messages/${messageId}/react`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': currentUser.id
+      },
+      body: JSON.stringify({ emoji })
+    })
+      .then(res => res.json())
+      .then(data => {
+        setMessages(prev => prev.map(m => m.id === messageId ? { ...m, reactions: data.reactions } : m));
+      })
+      .catch(e => console.error(e));
+  };
+
+  const handlePinToggle = (messageId: string) => {
+    if (!currentUser) return;
+    fetch(`/api/messages/${messageId}/pin`, {
+      method: 'POST',
+      headers: { 'X-User-Id': currentUser.id }
+    })
+      .then(res => res.json())
+      .then(data => {
+        setMessages(prev => prev.map(m => m.id === messageId ? { ...m, pinned: data.message.pinned } : m));
+      })
+      .catch(e => console.error(e));
+  };
+
+  const handleDeleteForMe = (messageId: string) => {
+    if (!currentUser) return;
+    fetch(`/api/messages/${messageId}/delete-for-me`, {
+      method: 'POST',
+      headers: { 'X-User-Id': currentUser.id }
+    })
+      .then(() => {
+        setMessages(prev => prev.filter(m => m.id !== messageId));
+      })
+      .catch(e => console.error(e));
+  };
+
+  const handleUnsend = (messageId: string) => {
+    if (!currentUser) return;
+    fetch(`/api/messages/${messageId}/unsend`, {
+      method: 'POST',
+      headers: { 'X-User-Id': currentUser.id }
+    })
+      .then(res => res.json())
+      .then(data => {
+        setMessages(prev => prev.map(m => m.id === messageId ? {
+          ...m,
+          deleted: true,
+          text: 'This message was unsent',
+          attachmentUrl: undefined,
+          attachmentName: undefined,
+          attachmentThumbnail: undefined,
+          reactions: []
+        } : m));
+      })
+      .catch(e => console.error(e));
+  };
+
+  const handleRespondRequest = (requestId: string, status: 'accepted' | 'declined') => {
+    if (!currentUser) return;
+    fetch('/api/connections/respond', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': currentUser.id
+      },
+      body: JSON.stringify({ requestId, status })
+    })
+      .then(res => res.json())
+      .then(data => {
+        setPendingRequests(prev => prev.filter(r => r.id !== requestId));
+        loadInitialData();
+      })
+      .catch(e => console.error(e));
+  };
+
+  const handleSendConnectionRequest = async (receiverId: string) => {
+    if (!currentUser) return;
+    const response = await fetch('/api/connections/request', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': currentUser.id
+      },
+      body: JSON.stringify({ receiverId })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Failed to send request');
+    return data.request;
+  };
+
+  const handleConnectByUd = async (ud: string) => {
+    if (!currentUser) return;
+    const findRes = await fetch(`/api/users/find/${ud.trim()}`, {
+      headers: { 'X-User-Id': currentUser.id }
+    });
+    const findData = await findRes.json();
+    if (!findRes.ok) {
+      throw new Error(findData.error || 'User not found. Please verify the UD code.');
+    }
+
+    const reqRes = await fetch('/api/connections/request', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': currentUser.id
+      },
+      body: JSON.stringify({ receiverId: findData.id })
+    });
+    const reqData = await reqRes.json();
+    if (!reqRes.ok) {
+      throw new Error(reqData.error || 'Failed to send connection request.');
+    }
+    loadInitialData();
+  };
+
+  const handleUpdateSettings = async (updates: Partial<User>) => {
+    if (!currentUser) return;
+    const response = await fetch('/api/settings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': currentUser.id
+      },
+      body: JSON.stringify(updates)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Failed to update settings');
+    setCurrentUser(data.user);
+    localStorage.setItem('aura_user', JSON.stringify(data.user));
+    loadInitialData();
+  };
+
+  const handleBlockToggle = (targetId: string) => {
+    if (!currentUser) return;
+    const isCurrentlyBlocked = currentUser.blockedUsers.includes(targetId);
+    const endpoint = isCurrentlyBlocked ? '/api/users/unblock' : '/api/users/block';
+
+    fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': currentUser.id
+      },
+      body: JSON.stringify({ targetId })
+    })
+      .then(res => res.json())
+      .then(data => {
+        setCurrentUser(prev => prev ? { ...prev, blockedUsers: data.blockedUsers } : null);
+        // refresh
+        loadInitialData();
+      })
+      .catch(e => console.error(e));
+  };
+
+  const handleLoadOlderMessages = async () => {
+    if (!currentUser || !activeConversationId || messages.length === 0) return false;
+    const oldestTimestamp = messages[0].createdAt;
+
+    try {
+      const response = await fetch(`/api/conversations/${activeConversationId}/messages?before=${oldestTimestamp}&limit=30`, {
+        headers: { 'X-User-Id': currentUser.id }
+      });
+      const data = await response.json();
+      if (data.messages && data.messages.length > 0) {
+        setMessages(prev => [...data.messages, ...prev]);
+        return data.messages.length >= 30;
+      }
+      return false;
+    } catch (e) {
+      console.error(e);
+      return false;
+    }
+  };
+
+  // Connect triggers from sidebar
+  const [showConnectModal, setShowConnectModal] = useState(false);
+
+  if (!currentUser) {
+    return <Auth onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  const activeConv = conversations.find(c => c && c.id === activeConversationId) || publicRooms.find(r => r && r.id === activeConversationId);
+
+  return (
+    <div id="app-viewport-root" className="h-full w-full bg-slate-950 flex overflow-hidden">
+      
+      {/* Sidebar - Visible on Desktop, toggleable on Mobile */}
+      <div id="sidebar-container" className={`${mobileView === 'chat' ? 'hidden md:flex' : 'flex w-full md:w-auto shrink-0'}`}>
+        <Sidebar
+          currentUser={currentUser}
+          conversations={conversations}
+          activeConversationId={activeConversationId}
+          pendingRequests={pendingRequests}
+          onSelectConversation={(id) => {
+            setActiveConversationId(id);
+            setMobileView('chat');
+          }}
+          onOpenConnectModal={() => setShowConnectModal(true)}
+          onRespondRequest={handleRespondRequest}
+          onUpdateSettings={handleUpdateSettings}
+          onLogout={handleLogout}
+          publicRooms={publicRooms}
+          onConnectByUd={handleConnectByUd}
+          onClose={onClose}
+        />
+      </div>
+
+      {/* Chat window - Visible on Desktop, toggleable on Mobile */}
+      <div id="chatwindow-container" className={`flex-1 ${mobileView === 'sidebar' ? 'hidden md:flex' : 'flex'}`}>
+        {activeConv ? (
+          <ChatWindow
+            conversationId={activeConv.id}
+            currentUser={currentUser}
+            otherUser={activeConv.otherUser}
+            messages={messages}
+            typing={!!typingStates[activeConv.id]}
+            onSendMessage={handleSendMessage}
+            onMarkSeen={handleMarkSeen}
+            onMarkSeenAll={handleMarkSeenAll}
+            onReact={handleReact}
+            onPinToggle={handlePinToggle}
+            onDeleteForMe={handleDeleteForMe}
+            onUnsend={handleUnsend}
+            onBlockToggle={handleBlockToggle}
+            onBackToSidebar={() => setMobileView('sidebar')}
+            onLoadOlder={handleLoadOlderMessages}
+            isPublic={activeConv.isPublic}
+            roomName={activeConv.name}
+            roomDescription={activeConv.description}
+          />
+        ) : (
+          /* Empty Chat Slate */
+          <div id="chat-empty-slate" className="hidden md:flex flex-1 flex-col items-center justify-center p-8 bg-slate-950 text-slate-100 select-none text-center relative overflow-hidden">
+            <div className="absolute top-1/2 left-1/2 w-80 h-80 bg-indigo-600/5 rounded-full blur-[100px] pointer-events-none -translate-x-1/2 -translate-y-1/2" />
+            
+            <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-[24px] shadow-2xl relative z-10 flex flex-col items-center space-y-4 max-w-sm">
+              <div className="p-3 bg-indigo-600/10 rounded-2xl border border-indigo-500/20 text-indigo-400">
+                <MessageSquare className="w-6 h-6 animate-pulse" />
+              </div>
+              <h2 className="text-base font-bold font-sans">Connect your direct feed</h2>
+              <p className="text-xs text-neutral-400 leading-relaxed font-sans px-2">
+                Select an existing conversation, or generate a link by clicking the connect button to message via secure UD keys.
+              </p>
+              <button
+                id="empty-slate-connect-trigger"
+                onClick={() => setShowConnectModal(true)}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold font-sans text-white transition-all shadow-md shadow-indigo-600/10 cursor-pointer active:scale-98 transform"
+              >
+                Connect identity
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Modal to connect with a UD */}
+      {showConnectModal && (
+        <ConnectionModal
+          currentUserId={currentUser.id}
+          onClose={() => setShowConnectModal(false)}
+          onSendRequest={handleSendConnectionRequest}
+        />
+      )}
+    </div>
+  );
+}

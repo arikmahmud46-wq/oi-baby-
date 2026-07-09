@@ -1,0 +1,167 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect } from 'react';
+import { Reply, Copy, Trash, RotateCcw, Pin, PinOff } from 'lucide-react';
+import { Message } from './types';
+
+interface ContextMenuProps {
+  message: Message;
+  currentUserId: string;
+  onClose: () => void;
+  onReact: (emoji: string) => void;
+  onReply: () => void;
+  onCopy: () => void;
+  onPinToggle: () => void;
+  onDeleteForMe: () => void;
+  onUnsend: () => void;
+}
+
+const EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🔥'];
+
+export const ContextMenu: React.FC<ContextMenuProps> = ({
+  message,
+  currentUserId,
+  onClose,
+  onReact,
+  onReply,
+  onCopy,
+  onPinToggle,
+  onDeleteForMe,
+  onUnsend
+}) => {
+  const isOwn = message.senderId === currentUserId;
+
+  // Handle escape key to close
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  return (
+    <div
+      id="message-context-overlay"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/40 backdrop-blur-md animate-fade-in"
+      onClick={onClose}
+    >
+      <div
+        id="context-menu-modal"
+        className="w-full max-w-xs md:max-w-sm bg-white dark:bg-slate-900 border border-neutral-200 dark:border-slate-800 rounded-3xl shadow-2xl p-4 overflow-hidden animate-scale-up text-slate-800 dark:text-slate-100"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Quick Reactions Bar */}
+        {!message.deleted && (
+          <div className="mb-4">
+            <span className="text-xs text-neutral-400 dark:text-neutral-500 font-mono block mb-2 px-1">QUICK REACTION</span>
+            <div className="flex items-center justify-between bg-neutral-100 dark:bg-slate-800/80 px-2 py-2.5 rounded-2xl">
+              {EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  id={`react-btn-${emoji}`}
+                  onClick={() => {
+                    onReact(emoji);
+                    onClose();
+                  }}
+                  className="text-2xl transform active:scale-150 hover:scale-130 transition-transform cursor-pointer px-1.5"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Message Preview */}
+        <div className="mb-4 px-1">
+          <span className="text-xs text-neutral-400 dark:text-neutral-500 font-mono block mb-1">SELECTED MESSAGE</span>
+          <p className="text-sm line-clamp-2 italic bg-neutral-50 dark:bg-slate-800/30 p-2.5 rounded-xl border border-neutral-100 dark:border-slate-800 font-sans text-neutral-600 dark:text-neutral-300">
+            {message.deleted ? 'This message was unsent' : message.text || '[Media attachment]'}
+          </p>
+        </div>
+
+        {/* Action Options */}
+        <div className="space-y-1.5 font-sans">
+          {!message.deleted && (
+            <button
+              id="context-action-reply"
+              onClick={() => {
+                onReply();
+                onClose();
+              }}
+              className="flex items-center gap-3 w-full px-3 py-2.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-slate-800 transition-colors text-sm font-medium cursor-pointer"
+            >
+              <Reply className="w-4 h-4 text-neutral-500" />
+              <span>Reply to message</span>
+            </button>
+          )}
+
+          {!message.deleted && (
+            <button
+              id="context-action-copy"
+              onClick={() => {
+                onCopy();
+                onClose();
+              }}
+              className="flex items-center gap-3 w-full px-3 py-2.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-slate-800 transition-colors text-sm font-medium cursor-pointer"
+            >
+              <Copy className="w-4 h-4 text-neutral-500" />
+              <span>Copy message text</span>
+            </button>
+          )}
+
+          <button
+            id="context-action-pin"
+            onClick={() => {
+              onPinToggle();
+              onClose();
+            }}
+            className="flex items-center gap-3 w-full px-3 py-2.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-slate-800 transition-colors text-sm font-medium cursor-pointer"
+          >
+            {message.pinned ? (
+              <>
+                <PinOff className="w-4 h-4 text-yellow-500" />
+                <span>Unpin message</span>
+              </>
+            ) : (
+              <>
+                <Pin className="w-4 h-4 text-neutral-500" />
+                <span>Pin message</span>
+              </>
+            )}
+          </button>
+
+          <button
+            id="context-action-delete-for-me"
+            onClick={() => {
+              onDeleteForMe();
+              onClose();
+            }}
+            className="flex items-center gap-3 w-full px-3 py-2.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-slate-800 text-neutral-500 dark:text-neutral-400 hover:text-red-500 dark:hover:text-red-400 transition-colors text-sm font-medium cursor-pointer"
+          >
+            <Trash className="w-4 h-4" />
+            <span>Delete for me</span>
+          </button>
+
+          {isOwn && !message.deleted && (
+            <button
+              id="context-action-unsend"
+              onClick={() => {
+                onUnsend();
+                onClose();
+              }}
+              className="flex items-center gap-3 w-full px-3 py-2.5 rounded-xl hover:bg-red-50 dark:hover:bg-red-950/20 text-red-600 dark:text-red-400 hover:text-red-700 transition-colors text-sm font-semibold cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Unsend for everyone</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

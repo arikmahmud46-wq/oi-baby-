@@ -1,0 +1,206 @@
+import React, { useState } from 'react';
+import { Sparkles, ArrowRight, User, Shield, KeyRound, AlertTriangle } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { User as ChatUser } from './types';
+
+interface AuthProps {
+  onLoginSuccess: (user: ChatUser) => void;
+}
+
+export const Auth: React.FC<AuthProps> = ({ onLoginSuccess }) => {
+  const [activeTab, setActiveTab] = useState<'register' | 'login'>('register');
+  const [name, setName] = useState('');
+  const [ud, setUd] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Random Dicebear avatar seeds
+  const [avatarSeed, setAvatarSeed] = useState(() => Math.random().toString(36).substring(7));
+  const avatarUrl = `https://api.dicebear.com/7.x/adventurer/svg?seed=${avatarSeed}`;
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          avatar: avatarUrl
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Registration failed');
+      }
+      onLoginSuccess(data.user);
+    } catch (err: any) {
+      setError(err.message || 'Something went wrong during registration');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ud.trim()) return;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ud: ud.trim().toUpperCase() })
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Authentication failed');
+      }
+      onLoginSuccess(data.user);
+    } catch (err: any) {
+      setError(err.message || 'Identity not found. Check your UD code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="h-screen w-screen bg-slate-950 flex flex-col items-center justify-center p-4 relative overflow-hidden font-sans">
+      {/* Decorative gradient glowing orb */}
+      <div className="absolute top-1/2 left-1/2 w-96 h-96 bg-indigo-600/10 rounded-full blur-[120px] pointer-events-none -translate-x-1/2 -translate-y-1/2" />
+
+      <motion.div
+        initial={{ opacity: 0, y: 20 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.5 }}
+        className="w-full max-w-md bg-slate-900/80 backdrop-blur-md border border-slate-800 rounded-3xl p-8 shadow-2xl relative z-10 flex flex-col space-y-6"
+      >
+        {/* Brand Header */}
+        <div className="flex flex-col items-center text-center space-y-2">
+          <div className="p-3 bg-indigo-500/10 rounded-2xl border border-indigo-500/20 text-indigo-400">
+            <Shield className="w-8 h-8" />
+          </div>
+          <h2 className="text-2xl font-black tracking-tight text-white flex items-center gap-2">
+            Aura <span className="text-xs bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 px-2 py-0.5 rounded-full font-bold">PRIVATE</span>
+          </h2>
+          <p className="text-xs text-slate-400 max-w-xs leading-relaxed">
+            Zero-knowledge keys, completely secure peer connections, and self-hosted transient database.
+          </p>
+        </div>
+
+        {/* Tab Toggle */}
+        <div className="flex bg-slate-950 p-1 rounded-2xl border border-slate-800/80">
+          <button
+            onClick={() => {
+              setActiveTab('register');
+              setError(null);
+            }}
+            className={`flex-1 py-2.5 rounded-xl text-xs font-semibold tracking-wide transition-all cursor-pointer ${
+              activeTab === 'register'
+                ? 'bg-slate-850 text-white shadow-md border border-slate-700/30'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Register Identity
+          </button>
+          <button
+            onClick={() => {
+              setActiveTab('login');
+              setError(null);
+            }}
+            className={`flex-1 py-2.5 rounded-xl text-xs font-semibold tracking-wide transition-all cursor-pointer ${
+              activeTab === 'login'
+                ? 'bg-slate-850 text-white shadow-md border border-slate-700/30'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Access Feed
+          </button>
+        </div>
+
+        {/* Form area */}
+        {activeTab === 'register' ? (
+          <form onSubmit={handleRegister} className="space-y-4">
+            {/* Avatar picker preview */}
+            <div className="flex flex-col items-center space-y-2.5">
+              <div className="relative group cursor-pointer" onClick={() => setAvatarSeed(Math.random().toString(36).substring(7))}>
+                <img
+                  src={avatarUrl}
+                  alt="Avatar Preview"
+                  className="w-20 h-20 rounded-full border-2 border-indigo-500/30 p-1 object-cover bg-slate-800 transition-transform group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-black/40 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                  <Sparkles className="w-5 h-5 text-indigo-300" />
+                </div>
+              </div>
+              <span className="text-[10px] text-slate-400 font-mono tracking-widest uppercase">Click avatar to randomized seed</span>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[10px] text-slate-400 font-mono tracking-widest uppercase block mb-1">Display Name</label>
+              <div className="relative">
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Alice, Bob"
+                  className="w-full pl-10 pr-4 py-3 rounded-2xl border border-slate-800 bg-slate-950 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm"
+                />
+                <User className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-500" />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading || !name.trim()}
+              className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white font-bold text-sm tracking-wide transition-all shadow-lg shadow-indigo-600/10 flex items-center justify-center gap-2 active:scale-98 transform cursor-pointer"
+            >
+              <span>{loading ? 'Generating Identity...' : 'Generate Identity'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div className="space-y-1">
+              <label className="text-[10px] text-slate-400 font-mono tracking-widest uppercase block mb-1">Unique UD Key</label>
+              <div className="relative">
+                <input
+                  type="text"
+                  required
+                  value={ud}
+                  onChange={(e) => setUd(e.target.value)}
+                  placeholder="e.g. UD-384912"
+                  className="w-full pl-10 pr-4 py-3 rounded-2xl border border-slate-800 bg-slate-950 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm font-mono tracking-wide"
+                />
+                <KeyRound className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-500" />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading || !ud.trim()}
+              className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white font-bold text-sm tracking-wide transition-all shadow-lg shadow-indigo-600/10 flex items-center justify-center gap-2 active:scale-98 transform cursor-pointer"
+            >
+              <span>{loading ? 'Accessing Feed...' : 'Access Feed'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </form>
+        )}
+
+        {/* Error state */}
+        {error && (
+          <div className="flex gap-3 bg-red-500/10 text-red-400 p-4 rounded-2xl border border-red-500/20 text-xs font-sans">
+            <AlertTriangle className="w-5 h-5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+      </motion.div>
+    </div>
+  );
+};
